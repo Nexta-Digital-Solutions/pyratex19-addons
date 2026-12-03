@@ -88,12 +88,52 @@ class SaleOrder(models.Model):
         elegir la dirección o el envío en el checkout)."""
         return super()._get_update_prices_lines().filtered(lambda line: not line.pyratex_price_locked)
 
+    # ------------------------------------------------------------------
+    # Tipo de pedido e-shop (x_studio_type_of_order)
+    # ------------------------------------------------------------------
+
+    def _pyratex_get_eshop_type_of_order(self):
+        """Tipo de pedido e-shop calculado a partir de los productos del pedido.
+
+        - Todos los productos son muestras (Swatches / Swatchpacks): "e-shop Swatches".
+        - Cualquier otro caso (tejidos): "e-shop Stock".
+        Las líneas de envío, secciones y notas no cuentan.
+        """
+        self.ensure_one()
+        lines = self.order_line.filtered(
+            lambda line: line.product_id and not line.display_type and not line.is_delivery
+        )
+        if not lines:
+            return False
+        swatch_types = ('Swatches', 'Swatchpacks')
+        if all(line.product_id.producttype_id.name in swatch_types for line in lines):
+            return 'e-shop Swatches'
+        return 'e-shop Stock'
+
+    def _pyratex_set_eshop_type_of_order(self):
+        """Rellena el tipo en los pedidos web que no lo tienen.
+
+        Antes solo se rellenaba al cambiar la cantidad de una línea del carrito
+        (_prepare_order_line_update_values); si el cliente solo añadía productos,
+        el pedido quedaba sin tipo y la factura salía en el diario de ventas por
+        defecto (CFAT) en lugar del diario e-shop (WS).
+        """
+        for order in self.filtered(lambda o: o.website_id and not o.x_studio_type_of_order):
+            type_of_order = order._pyratex_get_eshop_type_of_order()
+            if type_of_order:
+                order.x_studio_type_of_order = type_of_order
+
+    def action_confirm(self):
+        self._pyratex_set_eshop_type_of_order()
+        return super().action_confirm()
+
     def _prepare_invoice(self):
         """Diario y tipo de factura según el tipo de pedido e-shop.
 
         Sustituye al antiguo override completo de _create_invoices, que copiaba
         el código de Odoo y se desincronizaba en cada migración.
         """
+        self._pyratex_set_eshop_type_of_order()
         vals = super()._prepare_invoice()
         if self.x_studio_type_of_order:
             type_of_order = self.env['product.type'].sudo().search(
